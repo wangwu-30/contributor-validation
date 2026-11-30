@@ -1,0 +1,69 @@
+name: vLLM Recipes fixed CPU entry validation
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vllm-recipes-cpu-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  cpu:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      PYTHONUNBUFFERED: '1'
+      HF_HOME: ${{ runner.temp }}/vllm-hf
+      XDG_CACHE_HOME: ${{ runner.temp }}/vllm-cache
+      TMPDIR: ${{ runner.temp }}
+      VLLM_CACHE_ROOT: ${{ runner.temp }}/vllm-cache
+      VLLM_NO_USAGE_STATS: '1'
+      DO_NOT_TRACK: '1'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+      VLLM_USE_RUST_FRONTEND: '0'
+    steps:
+      - name: Guard peak space before checkout and Python installation
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, shutil
+          seen=set()
+          for key in ('GITHUB_WORKSPACE','RUNNER_TEMP','RUNNER_TOOL_CACHE'):
+              p=pathlib.Path(os.environ[key])
+              while not p.exists(): p=p.parent
+              device=p.stat().st_dev
+              if device in seen: continue
+              seen.add(device)
+              free=shutil.disk_usage(p).free
+              print(json.dumps(dict(path=str(p),free_bytes=free,peak_estimate_bytes=20*2**30,hard_floor_bytes=5*2**30)))
+              assert free>=25*2**30, 'Insufficient standard CPU runner disk; no paid fallback'
+          PY
+      - name: Checkout reviewed validation inputs
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify fixed Recipes payload before execution
+        run: |
+          python3 - <<'PY'
+          import hashlib, pathlib
+          assert hashlib.sha256(pathlib.Path('product.patch').read_bytes()).hexdigest() == '63858973a47863563fa536abf6bcff7e3025d962507c64b98467f1dea7e4987d', 'This workflow requires its fixed Recipes validation branch'
+          PY
+      - name: Checkout fixed upstream source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          repository: vllm-project/vllm
+          ref: 6d779a4ff1f8d1e5dd4c7990bb8c314f40b9cba5
+          path: source/checkout
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Set up fixed Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.12'
+      - name: Install frozen CPU environment
+        timeout-minutes: 45
+        run: python run_checks.py setup
+      - name: Run baseline candidate and normal control
+        timeout-minutes: 35
+        run: python run_checks.py checks
+      - name: Collect checksum-bound evidence in log
+        if: always()
+        run: python emit_evidence.py
