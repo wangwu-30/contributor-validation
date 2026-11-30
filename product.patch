@@ -1,330 +1,646 @@
-diff --git a/python/sglang/srt/entrypoints/openai/serving_rerank.py b/python/sglang/srt/entrypoints/openai/serving_rerank.py
-index 7bf410a..e24b94a 100644
---- a/python/sglang/srt/entrypoints/openai/serving_rerank.py
-+++ b/python/sglang/srt/entrypoints/openai/serving_rerank.py
-@@ -85,6 +85,28 @@ def _is_qwen3_vl_model(model_path: str) -> bool:
-     return "qwen3-vl" in model_lower or "qwen3vl" in model_lower
+diff --git a/docs/docs/basic_usage/sampling_params.mdx b/docs/docs/basic_usage/sampling_params.mdx
+index 6c8cbd106a..4e2573a7c3 100644
+--- a/docs/docs/basic_usage/sampling_params.mdx
++++ b/docs/docs/basic_usage/sampling_params.mdx
+@@ -128,6 +128,8 @@ With `return_routed_experts`, a non-streaming request aborted while it holds no
  
+ The object is defined at `sampling_params.py::SamplingParams`. You can also read the source code to find more arguments and docs.
  
-+def _content_has_media(content: RerankContent) -> bool:
-+    """Check whether rerank content actually contains image/video parts.
++When you pass a list of `sampling_params` to `/generate`, all items must use the same `n`. For beam search (`beam_width > 1`), `n` is the number of returned sequences; for ordinary sampling, it is the number of independent samples. If `n > 1`, send beam search and ordinary sampling in separate batches. Mixing them in one batch is supported only when `n = 1`.
 +
-+    A content list is not itself multimodal: text parts are representation-
-+    equivalent to a plain string and must not be routed to the VL decoder,
-+    whose template renders `query`/`document` parts instead of `messages`.
-+    """
-+    if isinstance(content, str):
-+        return False
-+    for part in content:
-+        if getattr(part, "type", None) in ("image_url", "video_url"):
-+            return True
-+    return False
-+
-+
-+def _request_has_media(request: V1RerankReqInput) -> bool:
-+    """Check whether the query or any document contains image/video parts."""
-+    if _content_has_media(request.query):
-+        return True
-+    return any(_content_has_media(doc) for doc in request.documents)
-+
-+
- def _detect_rerank_backend(
-     *,
-     request: V1RerankReqInput,
-@@ -98,13 +120,15 @@ def _detect_rerank_backend(
-     Returns:
-         "vl_decoder" | "text_decoder" | "cross_encoder"
-     """
--    is_multimodal = request.is_multimodal()
-+    request_has_media = _request_has_media(request)
-     is_vl_model = _is_qwen3_vl_model(model_path)
-     is_vl_template = _is_qwen3_vl_reranker_template(chat_template)
-     is_text_template = _is_qwen3_reranker_template(chat_template)
+ ### Note on defaults
  
--    # Prefer VL when template/model indicates VL, or request is multimodal with reranker template.
--    if is_vl_template or is_vl_model or (is_multimodal and is_text_template):
-+    # Prefer VL when template/model indicates VL, or the request actually
-+    # carries image/video parts with a reranker template. Text-part lists
-+    # without media stay on the text decoder so their text can be extracted.
-+    if is_vl_template or is_vl_model or (request_has_media and is_text_template):
-         return "vl_decoder"
-     if is_text_template:
-         return "text_decoder"
-diff --git a/test/registered/unit/entrypoints/openai/test_serving_rerank.py b/test/registered/unit/entrypoints/openai/test_serving_rerank.py
-new file mode 100644
-index 0000000..9bfbdd8
---- /dev/null
-+++ b/test/registered/unit/entrypoints/openai/test_serving_rerank.py
-@@ -0,0 +1,272 @@
-+"""CPU unit tests for /v1/rerank backend routing with structured text content.
-+
-+Regression: a query or document given as a list of text parts (an accepted
-+RerankContent representation) must not be routed to the VL decoder under a
-+Qwen3 text reranker template. The VL renderer only provides query/document
-+variables, so the messages-based text template raises UndefinedError and the
-+request is rejected before scoring. Only content that actually carries
-+image/video parts is a VL signal on the request side.
-+"""
-+
-+import asyncio
-+import json
-+import math
-+import pathlib
-+import unittest
-+from types import SimpleNamespace
-+
-+from sglang.test.test_utils import CustomTestCase, maybe_stub_sgl_kernel
-+
-+maybe_stub_sgl_kernel()  # must precede any import that pulls in sgl_kernel
-+
-+from starlette.requests import Request as StarletteRequest
-+
-+from sglang.srt.entrypoints.openai.protocol import V1RerankReqInput
-+from sglang.srt.entrypoints.openai.serving_rerank import OpenAIServingRerank
-+from sglang.srt.managers.io_struct import EmbeddingReqInput
-+from sglang.test.ci.ci_register import register_cpu_ci
-+
-+register_cpu_ci(est_time=20, suite="base-a-test-cpu")
-+
-+_REPO_ROOT = pathlib.Path(__file__).resolve().parents[5]
-+TEXT_TEMPLATE = (_REPO_ROOT / "examples/chat_template/qwen3_reranker.jinja").read_text()
-+VL_TEMPLATE = (
-+    _REPO_ROOT / "examples/chat_template/qwen3_vl_reranker.jinja"
-+).read_text()
-+
-+Q = "What is machine learning?"
-+D = ["ML is a branch of AI.", "Paris is in France."]
-+
-+
-+def _text_part(text):
-+    return {"type": "text", "text": text}
-+
-+
-+def _image_part(url="https://example.invalid/image.png"):
-+    return {"type": "image_url", "image_url": {"url": url}}
-+
-+
-+def _video_part(url="https://example.invalid/video.mp4"):
-+    return {"type": "video_url", "video_url": {"url": url}}
-+
-+
-+class _RecordingTokenizerManager:
-+    """Minimal TokenizerManager double: only inference/token-ID lookup is faked."""
-+
-+    def __init__(
-+        self, template, model_path="Qwen/Qwen3-Reranker-0.6B", generation=True
-+    ):
-+        self.server_args = object()
-+        self.model_config = SimpleNamespace(
-+            model_path=model_path, is_generation=generation
-+        )
-+        self.request_logger = SimpleNamespace(log_requests=False)
-+        self.tokenizer = SimpleNamespace(
-+            chat_template=template,
-+            encode=lambda text, **_: [9693 if text == "yes" else 2152],
-+        )
-+        self.prompts = []
-+        self.generated = []
-+        self.pairs = []
-+
-+    async def score_prompts(self, prompts, **kwargs):
-+        self.prompts.extend(prompts)
-+        assert kwargs["label_token_ids"] == [9693, 2152]
-+        assert kwargs["apply_softmax"] is False
-+        return SimpleNamespace(scores=[[0.2, 0.8], [0.9, 0.1]][: len(prompts)])
-+
-+    async def generate_request(self, req, raw):
-+        if isinstance(req, EmbeddingReqInput):
-+            self.pairs.extend(req.text)
-+            yield [
-+                {"embedding": [x], "meta_info": {"id": str(i)}}
-+                for i, x in enumerate([0.2, 0.9][: len(req.text)])
-+            ]
-+        else:
-+            self.generated.append(
-+                dict(
-+                    text=req.text,
-+                    image_data=req.image_data,
-+                    video_data=req.video_data,
+ By default, SGLang initializes several sampling parameters from the model's `generation_config.json` (when the server is launched with `--sampling-defaults model`, which is the default). To use SGLang/OpenAI constant defaults instead, start the server with `--sampling-defaults openai`. You can always override any parameter per request via `sampling_params`.
+diff --git a/python/sglang/srt/managers/io_struct.py b/python/sglang/srt/managers/io_struct.py
+index 9bf7b02a97..fd6bd7a96d 100644
+--- a/python/sglang/srt/managers/io_struct.py
++++ b/python/sglang/srt/managers/io_struct.py
+@@ -615,6 +615,17 @@ class GenerateReqInput:
+                     raise ValueError(
+                         "The parallel_sample_num should be the same for all samples in sample params."
+                     )
++            # Beam n counts returned sequences; ordinary n requires fan-out.
++            # A batch has only one parallel_sample_num for both modes.
++            is_beam = self._sampling_params_beam_width() > 1
++            if (self.parallel_sample_num or 1) > 1 and any(
++                ((params.get("beam_width") or 1) > 1) != is_beam
++                for params in self.sampling_params
++            ):
++                raise ValueError(
++                    "Beam search and ordinary sampling with n > 1 must be sent "
++                    "in separate batches."
 +                )
+ 
+         self.parallel_sample_num = self._handle_beam_search_parallel_sampling()
+ 
+diff --git a/python/sglang/srt/managers/tokenizer_manager.py b/python/sglang/srt/managers/tokenizer_manager.py
+index bae4a98810..0c890c7be5 100644
+--- a/python/sglang/srt/managers/tokenizer_manager.py
++++ b/python/sglang/srt/managers/tokenizer_manager.py
+@@ -1103,6 +1103,26 @@ class TokenizerManager(TokenizerControlMixin, TokenizerManagerScoreMixin):
+     ):
+         self.auto_create_handle_loop()
+ 
++        # Per-item admission must compare effective counts and beam modes.
++        # Scalar/shared parameters keep their existing tokenization-time defaults.
++        if (
++            isinstance(obj, GenerateReqInput)
++            and isinstance(obj.sampling_params, list)
++            and self.preferred_sampling_params
++        ):
++            parallel_defaults = {
++                key: self.preferred_sampling_params[key]
++                for key in ("n", "beam_width")
++                if key in self.preferred_sampling_params
++            }
++            # SamplingParams maps inherited null n to one. Explicit values
++            # still go through the existing admission validation.
++            if parallel_defaults.get("n", 1) is None:
++                parallel_defaults["n"] = 1
++            obj.sampling_params = [
++                {**parallel_defaults, **params} for params in obj.sampling_params
++            ]
++
+         # Normalize the request
+         obj.normalize_batch_and_arguments()
+         self._set_default_priority(obj)
+@@ -3125,10 +3145,17 @@ class TokenizerManager(TokenizerControlMixin, TokenizerManagerScoreMixin):
+         # Abort the request if the client is disconnected.
+         async def abort_request():
+             await asyncio.sleep(2)
+-            rids = [obj.rid] if obj.is_single else obj.rid
+-            for rid in rids:
+-                if rid in self.rid_to_state:
+-                    self.abort_request(rid)
++            # Admission can fail before normalization or state registration.
++            # Raw IDs alone do not establish ownership of an existing request.
++            requests = (
++                [obj]
++                if getattr(obj, "is_single", False)
++                else obj.__dict__.get("_sub_obj_cache", {}).values()
 +            )
++            for req in requests:
++                state = self.rid_to_state.get(req.rid)
++                if state is not None and state.obj is req:
++                    self.abort_request(req.rid)
+ 
+         background_tasks = BackgroundTasks()
+         background_tasks.add_task(abort_request)
+diff --git a/test/registered/unit/managers/test_io_struct.py b/test/registered/unit/managers/test_io_struct.py
+index baa19b0517..74d8afc8fe 100644
+--- a/test/registered/unit/managers/test_io_struct.py
++++ b/test/registered/unit/managers/test_io_struct.py
+@@ -465,6 +465,67 @@ class TestGenerateReqInputNormalization(CustomTestCase):
+             rid=["id1", "id2"],
+         )
+ 
++    def test_mixed_beam_parallel_sampling_rejected_before_expansion(self):
++        """Mixed n>1 batches must not drop samples or duplicate beam requests."""
++        for ordinary in ({}, {"beam_width": None}, {"beam_width": 1}):
++            for beam_positions in ((0,), (1,), (0, 2)):
++                for stream in (False, True):
++                    with self.subTest(
++                        ordinary=ordinary, beam_positions=beam_positions, stream=stream
++                    ):
++                        size = 3 if beam_positions == (0, 2) else 2
++                        params = [
++                            {
++                                "n": 2,
++                                **(
++                                    {"beam_width": 2}
++                                    if i in beam_positions
++                                    else ordinary
++                                ),
++                            }
++                            for i in range(size)
++                        ]
++                        inputs = dict(
++                            text=[f"Prompt {i}" for i in range(size)],
++                            rid=[f"request-{i}" for i in range(size)],
++                            sampling_params=params,
++                        )
++                        original = copy.deepcopy(inputs)
++                        req = GenerateReqInput(**inputs, stream=stream)
++                        with self.assertRaisesRegex(ValueError, "separate batches"):
++                            req.normalize_batch_and_arguments()
++                        self.assertEqual(inputs, original)
++                        for name, value in original.items():
++                            self.assertEqual(getattr(req, name), value)
++
++    def test_beam_sampling_compatible_batches_preserve_fanout(self):
++        """Rejecting mixed n>1 must preserve n=1 mixing and homogeneous fan-out."""
++        cases = (
++            ([{"n": 1, "beam_width": 2}, {}], 1),
++            ([{}, {"n": 1, "beam_width": 2}], 1),
++            ([{"n": 2}, {"n": 2, "beam_width": 1}], 2),
++            ([{"n": 2, "beam_width": 2}, {"n": 2, "beam_width": 2}], 1),
++            ([{"n": 2, "beam_width": 2}, {"n": 2, "beam_width": 3}], 1),
++        )
++        for params, copies in cases:
++            with self.subTest(params=params):
++                req = GenerateReqInput(text=["Hello", "World"], sampling_params=params)
++                req.normalize_batch_and_arguments()
++                self.assertEqual(req.parallel_sample_num, copies)
++                self.assertEqual(req.text, ["Hello", "World"] * copies)
++                self.assertEqual(req.sampling_params, params * copies)
++                self.assertEqual(len(set(req.rid)), 2 * copies)
++
++    def test_scalar_beam_sampling_preserves_fanout(self):
++        """Scalar beam n counts returned sequences, not independent requests."""
++        for params, copies in (({"n": 2}, 2), ({"n": 2, "beam_width": 2}, 1)):
++            with self.subTest(params=params):
++                req = GenerateReqInput(text="Hello", sampling_params=params)
++                req.normalize_batch_and_arguments()
++                self.assertEqual(req.parallel_sample_num, copies)
++                self.assertEqual(req.is_single, copies == 1)
++                self.assertEqual(req.text, "Hello" if copies == 1 else ["Hello"] * 2)
++
+     def test_sampling_params_are_owned_by_each_request(self):
+         """Adjusting one request's token budget must preserve peers and caller defaults."""
+         for n in (1, 2):
+diff --git a/test/registered/unit/managers/test_tokenizer_manager_rid_cleanup.py b/test/registered/unit/managers/test_tokenizer_manager_rid_cleanup.py
+index a3c747b70a..66e962b27b 100644
+--- a/test/registered/unit/managers/test_tokenizer_manager_rid_cleanup.py
++++ b/test/registered/unit/managers/test_tokenizer_manager_rid_cleanup.py
+@@ -15,7 +15,9 @@ Covers:
+ """
+ 
+ import asyncio
++import copy
+ import itertools
++import json
+ import pickle
+ import sys
+ import time
+@@ -39,6 +41,11 @@ import zmq.asyncio  # noqa: E402
+ from zmq.utils.monitor import recv_monitor_message  # noqa: E402
+ 
+ from sglang.srt.disaggregation.mode import DisaggregationMode  # noqa: E402
++from sglang.srt.entrypoints.ollama.protocol import (  # noqa: E402
++    OllamaChatRequest,
++    OllamaGenerateRequest,
++)
++from sglang.srt.entrypoints.ollama.serving import OllamaServing  # noqa: E402
+ from sglang.srt.lora.lora_registry import LoRARef, LoRARegistry  # noqa: E402
+ from sglang.srt.managers import io_struct, mm_utils  # noqa: E402
+ from sglang.srt.managers.io_struct import (  # noqa: E402
+@@ -1038,6 +1045,7 @@ def _make_tm_for_generate(case, enable_lora=False) -> TokenizerManager:
+         log_requests_target=None,
+     )
+     tm.tokenizer = None
++    tm.preferred_sampling_params = None
+     tm.is_pause = False
+     tm.is_pause_cond = asyncio.Condition()
+     tm._elastic_shrink_pause_event = asyncio.Event()
+@@ -1073,6 +1081,451 @@ def _make_generate_obj(rid, is_single):
+     return obj
+ 
+ 
++class TestStreamAdmissionCleanup(CustomTestCase):
++    async def _drive_effective_params(
++        self, params, defaults, text, expected, expected_list=True
++    ):
++        tm = _make_tm_for_generate(self)
++        tm.preferred_sampling_params = defaults
++        tm.sampling_params_class = SamplingParams
++        tm.model_config = SimpleNamespace(
++            token_id_vocab_size=128,
++            hidden_size=128,
++            joint_head_config=None,
++            pointer_head=None,
++        )
++        tm.max_req_len = 100
++        tm.max_req_input_len = 100
++        tm.num_reserved_tokens = 0
++        tm.validate_total_tokens = True
++        tm.is_generation = True
++        tm.tokenized_generate_req_type = TokenizedGenerateReqInput
++        tm.fake_bootstrap_room_counter = 0
++        caller_params = copy.deepcopy(params)
++        server_defaults = copy.deepcopy(defaults)
++        obj = GenerateReqInput(text=text, sampling_params=params)
++
++        async def tokenize(req):
++            input_ids = [1] * 80
++            tm._validate_one_request(req, input_ids)
++            return tm._create_tokenized_object(req, req.text, input_ids)
++
++        async def wait(req, request, state):
++            yield {"text": req.text}
++
++        # Use the real batch handler; only tokenization and scheduler I/O
++        # are replaced. The sampling object is constructed by production code.
++        tm._tokenize_one_request = tokenize
++        tm._send_one_request = AsyncMock()
++        tm._wait_one_response = wait
++        outputs = [out async for out in tm.generate_request(obj)]
++        sent = [call.args[0] for call in tm._send_one_request.call_args_list]
++        actual = [
++            (
++                item.input_text,
++                item.sampling_params.n,
++                item.sampling_params.beam_width,
++                item.sampling_params.max_new_tokens,
++            )
++            for item in sent
++        ]
++        self.assertEqual(actual, expected)
++        # Prefix warmups must not appear as user-visible responses.
++        responses = [item for item in expected if item[3] != 0]
++        self.assertEqual(isinstance(outputs[0], list), expected_list)
++        flattened = outputs[0] if isinstance(outputs[0], list) else outputs
++        self.assertEqual(flattened, [{"text": item[0]} for item in responses])
++        self.assertEqual(params, caller_params)
++        self.assertEqual(defaults, server_defaults)
++
++    def test_preferred_defaults_control_admission_and_dispatch(self):
++        """Per-item defaults must decide fan-out without changing caller parameters."""
++
++        explicit = [
++            {"n": 2, "beam_width": 2, "max_new_tokens": 7},
++            {"n": 2, "max_new_tokens": 9},
++        ]
++        beam_defaults = {"n": 2, "beam_width": 2, "max_new_tokens": 13}
++        cases = [
++            (
++                explicit,
++                beam_defaults,
++                ["first", "second"],
++                [("first", 2, 2, 7), ("second", 2, 2, 9)],
++            ),
++            (
++                explicit[::-1],
++                beam_defaults,
++                ["first", "second"],
++                [("first", 2, 2, 9), ("second", 2, 2, 7)],
++            ),
++            (
++                [{"n": 2}, {}],
++                beam_defaults,
++                ["first", "second"],
++                [("first", 2, 2, 13), ("second", 2, 2, 13)],
++            ),
++            (
++                [{}, {"n": 2}],
++                beam_defaults,
++                ["first", "second"],
++                [("first", 2, 2, 13), ("second", 2, 2, 13)],
++            ),
++            (
++                [{}, {}],
++                {"n": 2, "max_new_tokens": 13},
++                ["first", "second"],
++                [
++                    ("first", 2, None, 0),
++                    ("second", 2, None, 0),
++                    ("first", 2, None, 13),
++                    ("first", 2, None, 13),
++                    ("second", 2, None, 13),
++                    ("second", 2, None, 13),
++                ],
++            ),
++            (
++                [{"n": 1}, {"n": 1, "beam_width": 1}],
++                beam_defaults,
++                ["first", "second"],
++                [("first", 1, 2, 13), ("second", 1, 1, 13)],
++            ),
++        ]
++        cases.extend(
++            [
++                (
++                    [{}, {"n": 1}],
++                    {"n": None, "beam_width": 2},
++                    ["first", "second"],
++                    [("first", 1, 2, 128), ("second", 1, 2, 128)],
++                ),
++                (
++                    [{"n": 1}, {}],
++                    {"n": None},
++                    ["first", "second"],
++                    [("first", 1, None, 128), ("second", 1, None, 128)],
++                ),
++            ]
++        )
++        for params, defaults, text, expected in cases:
++            with self.subTest(params=params, defaults=defaults, text=text):
++                asyncio.run(
++                    self._drive_effective_params(params, defaults, text, expected)
++                )
++
++    def test_scalar_and_shared_params_preserve_output_count(self):
++        """Early per-item validation must not change existing scalar/shared fan-out.
++
++        Before this PR, explicit n expands ordinary sampling, but an omitted n
++        reaches SamplingParams only after normalization and does not expand.
++        """
++        for text in ("single", ["first", "second"]):
++            prompts = [text] if isinstance(text, str) else text
++            for params in (None, {}, {"n": 1}, {"n": 2}):
++                for default_n in (None, 2):
++                    with self.subTest(text=text, params=params, default_n=default_n):
++                        defaults = {"n": default_n, "max_new_tokens": 13}
++                        if params == {"n": 2}:
++                            expected = [(t, 2, None, 0) for t in prompts] + [
++                                (t, 2, None, 13) for t in prompts for _ in range(2)
++                            ]
++                        else:
++                            n = 1 if params == {"n": 1} or default_n is None else 2
++                            expected = [(t, n, None, 13) for t in prompts]
++                        asyncio.run(
++                            self._drive_effective_params(
++                                params,
++                                defaults,
++                                text,
++                                expected,
++                                expected_list=not isinstance(text, str)
++                                or params == {"n": 2},
++                            )
++                        )
++
++    def test_shared_beam_defaults_keep_existing_normalization(self):
++        """Shared beam defaults still apply at tokenization, as before this PR."""
++        cases = [
++            (
++                {"n": 2},
++                {"beam_width": 2},
++                [("single", 2, 2, 0), ("single", 2, 2, 128), ("single", 2, 2, 128)],
++                True,
++            ),
++            ({"n": 2, "beam_width": 2}, {}, [("single", 2, 2, 128)], False),
++            (
++                {"beam_width": 1},
++                {"n": 2, "beam_width": 2},
++                [("single", 2, 1, 128)],
++                False,
++            ),
++            (
++                {},
++                {"n": 2, "beam_width": 2, "max_new_tokens": 100},
++                [("single", 2, 2, 100)],
++                False,
++            ),
++        ]
++        for params, defaults, expected, expected_list in cases:
++            with self.subTest(params=params, defaults=defaults):
++                asyncio.run(
++                    self._drive_effective_params(
++                        params, defaults, "single", expected, expected_list
++                    )
++                )
++
++    def _single_output_manager(self):
++        tm = _make_tm_for_generate(self)
++        tm.served_model_name = "test-model"
++        tm.preferred_sampling_params = {"n": 2}
++        tm.tokenizer = Mock()
++        tm.tokenizer.apply_chat_template.return_value = [1, 2]
++        tm.tokenizer.vocab_size = 128
++        sent = []
++
++        async def tokenize(req):
++            return SimpleNamespace(
++                rid=req.rid,
++                sampling_params=SamplingParams(
++                    **{**tm.preferred_sampling_params, **req.sampling_params}
++                ),
++            )
++
++        async def send(req):
++            sent.append(req)
++
++        async def wait(req, request, state):
++            if req.stream:
++                yield {"text": "answer", "meta_info": {"id": req.rid}}
 +            yield {
++                "text": "answer",
 +                "meta_info": {
-+                    "output_top_logprobs": [
-+                        [(math.log(0.8), 9693, "yes"), (math.log(0.2), 2152, "no")]
-+                    ]
-+                }
++                    "id": req.rid,
++                    "finish_reason": {"type": "stop"},
++                    "prompt_tokens": 2,
++                    "completion_tokens": 1,
++                },
 +            }
 +
++        # Real admission, fan-out and response conversion; only tokenizer
++        # and scheduler transport are replaced, with one result per request.
++        tm._tokenize_one_request = tokenize
++        tm._send_one_request = send
++        tm._wait_one_response = wait
++        return tm, sent
 +
-+def _raw_request():
-+    return StarletteRequest(
-+        {"type": "http", "method": "POST", "path": "/v1/rerank", "headers": []}
-+    )
++    def test_ollama_single_output_with_parallel_defaults(self):
++        """Ollama retains one response/stream when the preferred n is two."""
 +
++        async def drive(chat, stream):
++            tm, sent = self._single_output_manager()
++            serving = OllamaServing(tm)
++            if chat:
++                response = await serving.handle_chat(
++                    OllamaChatRequest(
++                        model="test-model",
++                        stream=stream,
++                        messages=[{"role": "user", "content": "hello"}],
++                    ),
++                    None,
++                )
++            else:
++                response = await serving.handle_generate(
++                    OllamaGenerateRequest(
++                        model="test-model",
++                        stream=stream,
++                        prompt="hello",
++                    ),
++                    None,
++                )
++            if stream:
++                chunks = [json.loads(chunk) async for chunk in response.body_iterator]
++                texts = [
++                    chunk["message"]["content"] if chat else chunk["response"]
++                    for chunk in chunks
++                ]
++                self.assertEqual(texts, ["answer", ""])
++                self.assertEqual([chunk["done"] for chunk in chunks], [False, True])
++            else:
++                self.assertEqual(
++                    response.message.content if chat else response.response, "answer"
++                )
++                self.assertTrue(response.done)
++                self.assertEqual(response.prompt_eval_count, 2)
++                self.assertEqual(response.eval_count, 1)
++            self.assertEqual(len(sent), 1)
++            self.assertEqual(sent[0].sampling_params.n, 2)
++            self.assertEqual(tm.preferred_sampling_params, {"n": 2})
 +
-+async def _run(
-+    query,
-+    documents,
-+    template=TEXT_TEMPLATE,
-+    model_path="Qwen/Qwen3-Reranker-0.6B",
-+    generation=True,
-+    **options,
-+):
-+    request = V1RerankReqInput.model_validate(
-+        dict(query=query, documents=documents, **options)
-+    )
-+    tm = _RecordingTokenizerManager(
-+        template, model_path=model_path, generation=generation
-+    )
-+    handler = OpenAIServingRerank(tm)
-+    result = await handler.handle_request(request, _raw_request())
-+    if isinstance(result, list):
-+        return 200, [r.model_dump() for r in result], tm
-+    return result.status_code, json.loads(result.body), tm
++        for chat, stream in itertools.product((False, True), repeat=2):
++            with self.subTest(chat=chat, stream=stream):
++                asyncio.run(drive(chat, stream))
 +
++    def test_invalid_sample_counts_reject_without_claiming_requests(self):
++        """Null fallback applies only to inheritance; invalid counts cannot dispatch or abort others."""
 +
-+class TestRerankStructuredTextRouting(CustomTestCase):
-+    def test_plain_string_baseline(self):
-+        status, body, _ = asyncio.run(_run(Q, D))
-+        self.assertEqual(status, 200)
-+        self.assertEqual([(r["index"], r["score"]) for r in body], [(1, 0.9), (0, 0.2)])
-+        self.assertEqual([r["document"] for r in body], [D[1], D[0]])
-+
-+    def test_structured_query_default_return_matches_string(self):
-+        status, body, tm = asyncio.run(_run([_text_part(Q)], D))
-+        self.assertEqual(status, 200)
-+        self.assertEqual([(r["index"], r["score"]) for r in body], [(1, 0.9), (0, 0.2)])
-+        self.assertEqual([r["document"] for r in body], [D[1], D[0]])
-+
-+    def test_structured_documents_return_documents_false(self):
-+        status, body, _ = asyncio.run(
-+            _run(
-+                Q,
-+                [[_text_part(D[0])], D[1]],
-+                return_documents=False,
++        async def drive(value, inherited, batched):
++            tm = _make_tm_for_generate(self)
++            tm.preferred_sampling_params = {"n": value if inherited else None}
++            tm._dispatch_to_scheduler = Mock()
++            existing = {name: _make_req_state(name) for name in ("a", "b", "ab")}
++            tm.rid_to_state.update(existing)
++            params = {} if inherited else {"n": value}
++            caller_params = copy.deepcopy(params)
++            obj = GenerateReqInput(
++                text=["first", "second"] if batched else "single",
++                sampling_params=[params, {}] if batched else params,
++                rid="ab",
++                stream=True,
 +            )
-+        )
-+        self.assertEqual(status, 200)
-+        self.assertTrue(all("document" not in r for r in body))
-+        self.assertEqual([(r["index"], r["score"]) for r in body], [(1, 0.9), (0, 0.2)])
++            background = tm.create_abort_task(obj)
++            with self.assertRaisesRegex(ValueError, "n must be an integer"):
++                await tm.generate_request(obj).__anext__()
++            with patch(
++                "sglang.srt.managers.tokenizer_manager.asyncio.sleep", new=AsyncMock()
++            ):
++                await background()
++            self.assertEqual(tm.rid_to_state, existing)
++            self.assertFalse(any(state.abort_sent for state in existing.values()))
++            tm._dispatch_to_scheduler.assert_not_called()
++            self.assertEqual(params, caller_params)
 +
-+    def test_multi_part_query_and_document_text_preserved(self):
-+        status, body, tm = asyncio.run(
-+            _run(
-+                [_text_part("What is"), _text_part("machine learning?")],
-+                [[_text_part("ML is a"), _text_part("branch of AI.")], D[1]],
-+                return_documents=False,
++        for value in (None, 0, -1, True, 1.5, "2"):
++            for inherited, batched in itertools.product((False, True), repeat=2):
++                if inherited and (value is None or not batched):
++                    continue
++                with self.subTest(value=value, inherited=inherited, batched=batched):
++                    asyncio.run(drive(value, inherited, batched))
++
++    def test_preferred_beam_defaults_preserve_explicit_overrides(self):
++        """An explicit ordinary mode overrides the server default and is rejected in a mixed n>1 batch."""
++
++        async def drive(params):
++            tm = _make_tm_for_generate(self)
++            tm.preferred_sampling_params = {"beam_width": 2}
++            caller_params = copy.deepcopy(params)
++            obj = GenerateReqInput(text=["first", "second"], sampling_params=params)
++            with self.assertRaisesRegex(ValueError, "separate batches"):
++                await tm.generate_request(obj).__anext__()
++            self.assertFalse(tm.rid_to_state)
++            self.assertEqual(obj.text, ["first", "second"])
++            self.assertEqual(params, caller_params)
++
++        for override in (None, 1):
++            params = [{"n": 2}, {"n": 2, "beam_width": override}]
++            for ordered in (params, params[::-1]):
++                with self.subTest(override=override, params=ordered):
++                    asyncio.run(drive(ordered))
++
++    def test_preferred_parallel_count_must_match_after_defaulting(self):
++        """An inherited n participates in the existing equal-count validation."""
++
++        async def drive(params):
++            tm = _make_tm_for_generate(self)
++            tm.preferred_sampling_params = {"n": 2, "beam_width": 2}
++            obj = GenerateReqInput(text=["first", "second"], sampling_params=params)
++            with self.assertRaisesRegex(ValueError, "parallel_sample_num"):
++                await tm.generate_request(obj).__anext__()
++            self.assertFalse(tm.rid_to_state)
++
++        params = [{"n": 1}, {}]
++        for ordered in (params, params[::-1]):
++            with self.subTest(params=ordered):
++                asyncio.run(drive(ordered))
++
++    def test_rejected_mixed_batch_cleanup_preserves_unowned_states(self):
++        """Early rejection owns no existing request state, regardless of raw RID shape."""
++
++        async def drive(params, rid):
++            tm = _make_tm_for_generate(self)
++            tm._dispatch_to_scheduler = Mock()
++            existing = {
++                name: _make_req_state(name)
++                for name in ("a", "b", "ab", "first", "second")
++            }
++            tm.rid_to_state.update(existing)
++            obj = GenerateReqInput(
++                text=["first", "second"],
++                sampling_params=params,
++                stream=True,
++                rid=rid,
 +            )
-+        )
-+        self.assertEqual(status, 200)
-+        # Existing extraction joins text parts with a single space.
-+        self.assertIn(Q, tm.prompts[0])
-+        self.assertIn(D[0], tm.prompts[0])
++            background = tm.create_abort_task(obj)
++            with self.assertRaisesRegex(ValueError, "separate batches"):
++                await tm.generate_request(obj).__anext__()
++            self.assertEqual(obj.rid, rid)
++            self.assertEqual(tm.rid_to_state, existing)
++            with patch(
++                "sglang.srt.managers.tokenizer_manager.asyncio.sleep", new=AsyncMock()
++            ):
++                await background()
++            self.assertEqual(tm.rid_to_state, existing)
++            self.assertFalse(any(state.abort_sent for state in existing.values()))
++            tm._dispatch_to_scheduler.assert_not_called()
 +
-+    def test_top_n_and_instruct_preserved(self):
-+        status, body, tm = asyncio.run(
-+            _run([_text_part(Q)], D, top_n=1, instruct="Find evidence.")
-+        )
-+        self.assertEqual(status, 200)
-+        self.assertEqual(len(body), 1)
-+        self.assertEqual(body[0]["index"], 1)
-+        self.assertTrue(all("<Instruct>: Find evidence." in p for p in tm.prompts))
++        params = [{"n": 2, "beam_width": 2}, {"n": 2}]
++        for ordered in (params, params[::-1]):
++            for rid in (None, "ab", ["first", "second"]):
++                with self.subTest(params=ordered, rid=rid):
++                    asyncio.run(drive(ordered, rid))
 +
-+    def test_prompts_identical_between_string_and_text_parts(self):
-+        _, _, tm_plain = asyncio.run(_run(Q, D, return_documents=False))
-+        _, _, tm_parts = asyncio.run(
-+            _run([_text_part(Q)], [[_text_part(d)] for d in D], return_documents=False)
-+        )
-+        self.assertEqual(tm_parts.prompts, tm_plain.prompts)
++    def test_duplicate_rid_cleanup_preserves_registered_owner(self):
++        """Normalization alone does not grant ownership when registration fails."""
 +
-+    def test_document_media_not_scored_as_text_or_dropped(self):
-+        # Media in a document with the text template is unsupported: it must
-+        # keep failing (no silent text scoring, no URL silently discarded).
-+        status, body, tm = asyncio.run(
-+            _run(Q, [[_text_part(D[0]), _image_part()], D[1]])
-+        )
-+        self.assertEqual(status, 400)
-+        self.assertEqual(tm.prompts, [])
++        async def drive(text, rid):
++            tm = _make_tm_for_generate(self)
++            tm._dispatch_to_scheduler = Mock()
++            owner = GenerateReqInput(text=text, rid=copy.deepcopy(rid))
++            owner.normalize_batch_and_arguments()
++            tm._init_req_state(owner)
++            existing = dict(tm.rid_to_state)
++            obj = GenerateReqInput(text=text, rid=copy.deepcopy(rid), stream=True)
++            background = tm.create_abort_task(obj)
++            with self.assertRaisesRegex(ValueError, "Duplicate request ID"):
++                await tm.generate_request(obj).__anext__()
++            with patch(
++                "sglang.srt.managers.tokenizer_manager.asyncio.sleep", new=AsyncMock()
++            ):
++                await background()
++            self.assertEqual(tm.rid_to_state, existing)
++            self.assertFalse(any(state.abort_sent for state in existing.values()))
++            tm._dispatch_to_scheduler.assert_not_called()
 +
-+    def test_query_media_not_scored_as_text(self):
-+        status, body, tm = asyncio.run(_run([_text_part(Q), _video_part()], D))
-+        self.assertEqual(status, 400)
-+        self.assertEqual(tm.prompts, [])
++        for text, rid in (("single", "shared"), (["first", "second"], ["a", "b"])):
++            with self.subTest(text=text):
++                asyncio.run(drive(text, rid))
 +
-+    def test_document_media_kept_on_vl_path(self):
-+        # Structured documents default to return_documents=True, which fails on
-+        # an independent response-schema issue (RerankResponse.document is
-+        # str-only). Route/media preservation is checked with documents off.
-+        status, body, tm = asyncio.run(
-+            _run(
-+                Q,
-+                [[_text_part(D[0]), _image_part()], D[1]],
-+                template=VL_TEMPLATE,
-+                model_path="local-vl",
-+                return_documents=False,
-+            )
-+        )
-+        self.assertEqual(status, 200)
-+        self.assertEqual(
-+            tm.generated[0]["image_data"], ["https://example.invalid/image.png"]
-+        )
-+        self.assertIn("<|image_pad|>", tm.generated[0]["text"])
++    def test_background_cleanup_aborts_ids_assigned_after_task_creation(self):
++        """Creating cleanup before normalization must still abort admitted requests."""
 +
-+    def test_video_media_kept_on_vl_path(self):
-+        status, body, tm = asyncio.run(
-+            _run(
-+                [_text_part(Q), _video_part()],
-+                D,
-+                template=VL_TEMPLATE,
-+                model_path="local-vl",
-+            )
-+        )
-+        self.assertEqual(status, 200)
-+        self.assertEqual(
-+            tm.generated[0]["video_data"], ["https://example.invalid/video.mp4"]
-+        )
-+        self.assertIn("<|video_pad|>", tm.generated[0]["text"])
++        async def drive(text):
++            tm = _make_tokenizer_manager(self)
++            tm._dispatch_to_scheduler = Mock()
++            obj = GenerateReqInput(text=text, stream=True)
++            background = tm.create_abort_task(obj)
++            obj.normalize_batch_and_arguments()
++            tm._init_req_state(obj)
++            rids = [obj.rid] if obj.is_single else obj.rid
++            for rid in rids:
++                tm.rid_to_state[rid].dispatched = True
++            unrelated = _make_req_state("unrelated")
++            tm.rid_to_state["unrelated"] = unrelated
++            with patch(
++                "sglang.srt.managers.tokenizer_manager.asyncio.sleep", new=AsyncMock()
++            ):
++                await background()
++            self.assertTrue(all(tm.rid_to_state[rid].abort_sent for rid in rids))
++            self.assertFalse(unrelated.abort_sent)
++            sent = [call.args[0] for call in tm._dispatch_to_scheduler.call_args_list]
++            self.assertEqual([req.rid for req in sent], rids)
++            self.assertTrue(all(isinstance(req, AbortReq) for req in sent))
++            self.assertFalse(any(req.abort_all for req in sent))
 +
-+    def test_vl_template_routes_string_request_to_vl(self):
-+        # Template/model precedence is unchanged: a plain string request under
-+        # the VL template stays on the VL decoder.
-+        status, body, tm = asyncio.run(
-+            _run(Q, D, template=VL_TEMPLATE, model_path="local-vl")
-+        )
-+        self.assertEqual(status, 200)
-+        self.assertEqual(len(tm.generated), len(D))
-+
-+    def test_vl_model_path_not_downgraded_to_text_decoder(self):
-+        # A qwen3-vl model path with the text template is a misconfiguration
-+        # (docs require the VL template), but model-path precedence must be
-+        # preserved: the request stays on the VL path instead of being scored
-+        # by the text decoder.
-+        status, body, tm = asyncio.run(
-+            _run([_text_part(Q)], D, model_path="/models/Qwen3-VL-Reranker-2B")
-+        )
-+        self.assertEqual(status, 400)
-+        self.assertEqual(tm.prompts, [])
-+        self.assertEqual(tm.generated, [])
-+
-+    def test_cross_encoder_extracts_structured_text(self):
-+        status, body, tm = asyncio.run(
-+            _run(
-+                [_text_part(Q)],
-+                D,
-+                template="",
-+                model_path="bge-reranker",
-+                generation=False,
-+            )
-+        )
-+        self.assertEqual(status, 200)
-+        self.assertEqual(tm.pairs, [[Q, d] for d in D])
-+
-+    def test_generation_guard_still_enforced(self):
-+        status, body, _ = asyncio.run(_run([_text_part(Q)], D, generation=False))
-+        self.assertEqual(status, 400)
-+        self.assertIn("--is-embedding", body["message"])
++        for text in ("single", ["first", "second"]):
++            with self.subTest(text=text):
++                asyncio.run(drive(text))
 +
 +
-+if __name__ == "__main__":
-+    unittest.main(verbosity=2)
+ class TestReleaseReqStatesOnFailure(CustomTestCase):
+     """Direct tests for _release_req_states_on_failure."""
+ 
