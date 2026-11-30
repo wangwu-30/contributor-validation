@@ -16,13 +16,10 @@ import subprocess
 import sys
 import time
 
-BASE = "76dafba55a5e3e155368474fe9ffcdc71db27749"
-PATCH_SHA = "35b4e8a8e07a848a284d8d72569583a8a15d0b53ca1adafe4d28791e51b93763"
-CONFIG_SHA = "780c85981aa19de2f0112ece35b46e180f6ecf7b595c74db7d062ec4ae89bae1"
-FILES = {
-    "python/sglang/srt/entrypoints/openai/serving_rerank.py": "75c18f27f18f2e53fdfc8ac57c36e7e7d40a36e6c7fd7dbd56ee9866cb33258d",
-    "test/registered/unit/entrypoints/openai/test_serving_rerank.py": "bf03973c958407f87ff5f5e52d3bdccf607499189af0394834e4432d7dba7c22",
-}
+BASE = 'f69e7239f6d6928f492b5fa2d4da36764cd94959'
+PATCH_SHA = '0e4abb68fd7f4864d0fab7c4f078010dacb2e37a25e4bf5beebbd9a0dab75436'
+CONFIG_SHA = '2f934f1a7a19cdf5ec576ff2a510151749a25eb13813371a8aeb63dd670faf9d'
+FILES = {'docs/docs/basic_usage/sampling_params.mdx': 'a25b2015792207a3ce4425aa84c36c39a8afeccd51520cd29cc2df5ae1266567', 'python/sglang/srt/entrypoints/ollama/serving.py': '8356163a103d51631a3c863072906ec64cd81527b55922cdc7ae23f32daef904', 'python/sglang/srt/entrypoints/openai/protocol.py': '71e691e59e4dadf0e679b8da3ea3b0307479a544b137e8d19baa0fc7f3bc2987', 'python/sglang/srt/entrypoints/openai/serving_rerank.py': 'f6195c537bbb60e156d41e486e4fed6414c3af280aecd343b410a1196ee17646', 'python/sglang/srt/entrypoints/openai/serving_transcription.py': '98ceae32bed5ea1b10e9f54c7e438f896652cba22dbd02518177602748600294', 'python/sglang/srt/entrypoints/openai/streaming_asr.py': '77999bd5e28a2e0d2e68ad6c729821b0d7908059e7cd3c16688236085a973693', 'python/sglang/srt/managers/io_struct.py': 'ec0792b8e5fb5f05cf8292ac26b871d2fbe0a4c632680d0cfdee8c7ba856de78', 'python/sglang/srt/managers/tokenizer_manager.py': 'c8e7c7c4f69d3dba5166048a50f3ba7a7d3a20ab67a5bcf8200a581cf517c31c', 'python/sglang/srt/managers/tokenizer_manager_score_mixin.py': '11b13542a655e3e25d9b1c9be769ee22854ab4125124237cd0c820711e360ec0', 'test/registered/unit/managers/test_io_struct.py': 'adead33929f4ac4fa5832963e4592f066c61eca26c56b0d9b267d5bea3b569da', 'test/registered/unit/managers/test_tokenizer_manager_rid_cleanup.py': 'dabd1b90537af2b05fde3954098d885902674c7fa7d17dab551a8e76f1c9760e'}
 ACTIVE = None
 
 
