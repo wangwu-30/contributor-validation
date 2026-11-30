@@ -1,4 +1,4 @@
-name: SGLang rerank Linux validation
+name: SGLang EPD cached decision Linux validation
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: sglang-rerank-linux
+  group: sglang-linux-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -23,6 +23,24 @@ jobs:
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
       PYTHONUNBUFFERED: '1'
     steps:
+      - name: Guard filesystem headroom before downloads and builds
+        run: |
+          python3 - <<'PYGUARD'
+          import json, os, pathlib, shutil
+          reserve = 20 * 1024**3
+          hard = 5 * 1024**3
+          checked = set()
+          for target in (os.environ['GITHUB_WORKSPACE'], os.environ['RUNNER_TEMP'], str(pathlib.Path.home())):
+              device = os.stat(target).st_dev
+              if device in checked:
+                  continue
+              checked.add(device)
+              free = shutil.disk_usage(target).free
+              allowed = free - reserve >= hard
+              print(json.dumps(dict(path=target, free_bytes=free, reserve_bytes=reserve, hard_bytes=hard, allowed=allowed)), flush=True)
+              if not allowed:
+                  raise SystemExit('Insufficient filesystem headroom; refusing downloads/builds')
+          PYGUARD
       - name: Checkout validation inputs
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -31,7 +49,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sgl-project/sglang
-          ref: 76dafba55a5e3e155368474fe9ffcdc71db27749
+          ref: 21ef22b439ad573d7c0ead8cd38dc6b8bfdcb179
           path: source/checkout
           persist-credentials: false
           fetch-depth: 1
