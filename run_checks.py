@@ -16,13 +16,10 @@ import subprocess
 import sys
 import time
 
-BASE = "76dafba55a5e3e155368474fe9ffcdc71db27749"
-PATCH_SHA = "35b4e8a8e07a848a284d8d72569583a8a15d0b53ca1adafe4d28791e51b93763"
-CONFIG_SHA = "780c85981aa19de2f0112ece35b46e180f6ecf7b595c74db7d062ec4ae89bae1"
-FILES = {
-    "python/sglang/srt/entrypoints/openai/serving_rerank.py": "75c18f27f18f2e53fdfc8ac57c36e7e7d40a36e6c7fd7dbd56ee9866cb33258d",
-    "test/registered/unit/entrypoints/openai/test_serving_rerank.py": "bf03973c958407f87ff5f5e52d3bdccf607499189af0394834e4432d7dba7c22",
-}
+BASE = 'f69e7239f6d6928f492b5fa2d4da36764cd94959'
+PATCH_SHA = 'cdb5e022217cd8b27fbadef8a17e9fe32c6e7a26584ddb260b632ac08cd1dd6d'
+CONFIG_SHA = '2f934f1a7a19cdf5ec576ff2a510151749a25eb13813371a8aeb63dd670faf9d'
+FILES = {'docs/docs/basic_usage/sampling_params.mdx': 'a25b2015792207a3ce4425aa84c36c39a8afeccd51520cd29cc2df5ae1266567', 'python/sglang/srt/managers/io_struct.py': 'ec0792b8e5fb5f05cf8292ac26b871d2fbe0a4c632680d0cfdee8c7ba856de78', 'python/sglang/srt/managers/tokenizer_manager.py': '98e8c4deb6d4220058e1e24b50df3c432f1958a66af67893c18a5cc447af5b9d', 'test/registered/unit/managers/test_io_struct.py': 'adead33929f4ac4fa5832963e4592f066c61eca26c56b0d9b267d5bea3b569da', 'test/registered/unit/managers/test_tokenizer_manager_rid_cleanup.py': '7c0e6a387ad73880d321307f6367e6ac4b3b80d8e6d98f1a10d7549951e41551'}
 ACTIVE = None
 
 
