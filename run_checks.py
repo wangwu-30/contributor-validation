@@ -16,13 +16,10 @@ import subprocess
 import sys
 import time
 
-BASE = "76dafba55a5e3e155368474fe9ffcdc71db27749"
-PATCH_SHA = "35b4e8a8e07a848a284d8d72569583a8a15d0b53ca1adafe4d28791e51b93763"
-CONFIG_SHA = "780c85981aa19de2f0112ece35b46e180f6ecf7b595c74db7d062ec4ae89bae1"
-FILES = {
-    "python/sglang/srt/entrypoints/openai/serving_rerank.py": "75c18f27f18f2e53fdfc8ac57c36e7e7d40a36e6c7fd7dbd56ee9866cb33258d",
-    "test/registered/unit/entrypoints/openai/test_serving_rerank.py": "bf03973c958407f87ff5f5e52d3bdccf607499189af0394834e4432d7dba7c22",
-}
+BASE = '21ef22b439ad573d7c0ead8cd38dc6b8bfdcb179'
+PATCH_SHA = 'af2952d2ddd35b501cacdec0978b73f8e44167399e4313a66c71c86c8f31e0f7'
+CONFIG_SHA = '2f934f1a7a19cdf5ec576ff2a510151749a25eb13813371a8aeb63dd670faf9d'
+FILES = {'python/sglang/srt/managers/tokenizer_manager.py': '2725832f0f44da669243820b210e5a301dfbb2850b57ecbfce7939d072af04ba', 'test/registered/unit/managers/test_tokenizer_manager_rid_cleanup.py': '586a5a43b8a02bb01c7c0b1cf2f48e6b745d77e8e3c74b8d920599e6f49aa021'}
 ACTIVE = None
 
 
@@ -198,7 +195,7 @@ def main():
         print(json.dumps(result, indent=2), flush=True)
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-                summary.write("### SGLang rerank Linux result\n\n```json\n" + json.dumps(result, indent=2) + "\n```\n")
+                summary.write("### SGLang EPD cached decision Linux result\n\n```json\n" + json.dumps(result, indent=2) + "\n```\n")
 
 
 if __name__ == "__main__":
