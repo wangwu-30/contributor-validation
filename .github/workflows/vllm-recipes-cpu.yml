@@ -12,10 +12,6 @@ jobs:
     timeout-minutes: 90
     env:
       PYTHONUNBUFFERED: '1'
-      HF_HOME: ${{ runner.temp }}/vllm-hf
-      XDG_CACHE_HOME: ${{ runner.temp }}/vllm-cache
-      TMPDIR: ${{ runner.temp }}
-      VLLM_CACHE_ROOT: ${{ runner.temp }}/vllm-cache
       VLLM_NO_USAGE_STATS: '1'
       DO_NOT_TRACK: '1'
       HF_HUB_DISABLE_TELEMETRY: '1'
@@ -60,9 +56,19 @@ jobs:
           python-version: '3.12.12'
       - name: Install frozen CPU environment
         timeout-minutes: 45
+        env:
+          HF_HOME: ${{ runner.temp }}/vllm-hf
+          XDG_CACHE_HOME: ${{ runner.temp }}/vllm-cache
+          TMPDIR: ${{ runner.temp }}
+          VLLM_CACHE_ROOT: ${{ runner.temp }}/vllm-cache
         run: python run_checks.py setup
       - name: Run baseline candidate and normal control
         timeout-minutes: 35
+        env:
+          HF_HOME: ${{ runner.temp }}/vllm-hf
+          XDG_CACHE_HOME: ${{ runner.temp }}/vllm-cache
+          TMPDIR: ${{ runner.temp }}
+          VLLM_CACHE_ROOT: ${{ runner.temp }}/vllm-cache
         run: python run_checks.py checks
       - name: Collect checksum-bound evidence in log
         if: always()
