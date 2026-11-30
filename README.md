@@ -1,16 +1,11 @@
-# Public contribution validation
+# Fixed vLLM Recipes CPU validation
 
-This repository runs bounded Linux checks for a public SGLang contribution candidate.
-It is not an upstream SGLang pull request or a claim of merged contribution.
+This validation runs only on the public repository standard ubuntu-24.04 runner, with a 90 minute job limit. No GPU, self-hosted/larger runner, secrets, artifact/cache upload, or paid fallback is used. Product Python source is fixed at 6d779a4ff1f8d1e5dd4c7990bb8c314f40b9cba5 plus product.patch SHA256 63858973a47863563fa536abf6bcff7e3025d962507c64b98467f1dea7e4987d.
 
-The first batch uses upstream commit `76dafba55a5e3e155368474fe9ffcdc71db27749`
-and patch SHA-256 `35b4e8a8e07a848a284d8d72569583a8a15d0b53ca1adafe4d28791e51b93763`.
-It runs the unchanged upstream `pre-commit run --all-files` configuration on Linux.
-If the candidate fails, the same base is checked separately to identify pre-existing failures.
-A matching baseline failure is reported as a failure, never as a passing candidate.
+The CPU native wheel is pinned by URL and SHA256 in linux-wheel.json, seven commits newer than Python source. Native C++/CMake/build input comparison found no changes across those commits; Rust frontend is disabled. This is not an exact-baseline native wheel claim. Python source import and final product diff are checked at runtime. Dependencies are version locked in requirements-linux.lock; installation report and freeze record actual artifacts. Qwen3-0.6B revision c1899de289a04d12100db370d81485cdf75e47ca is downloaded publicly with model weight checksum verification; Qwen2.5 tokenizer-only files serve existing parser tests. Both are offline during tests.
 
-Only the public repository's standard `ubuntu-24.04` runner is used.
-There are no larger runners, uploaded artifacts, persistent build caches, models,
-GPU jobs, credentials in inputs, or user session uploads.
-Full test evidence is compressed into the job log with a SHA-256 digest for local archival.
-The product patch is under SGLang's upstream Apache-2.0 license.
+The unchanged product test file exercises real parser behavior and an actual vllm serve /tokenize request. Baseline has six expected parser failures, one alias pass, and real serve parser rejection. Candidate runs all 41 native tests; the ordinary equivalent JSON CLI is a separate positive control. Observation plugins preserve actual HTTP status, token IDs, independent pinned tokenizer IDs, service commands/stdout/exit and process-group cleanup. They do not alter product behavior. Results represent automated CPU verification, not human review, inference benchmarks or GPU validation.
+
+Per-volume free space is checked before dependencies/model downloads against a conservative 20 GiB peak plus 5 GiB floor. The checkout/Python action also checks runner workspace/temp/tool volumes before creating large content. No SDK deletion. All commands are bounded; GitHub owns final job termination. Checksum-bound evidence is emitted to job logs only. Public inputs contain no private models, credentials or local user/project logs.
+
+Execute python run_checks.py setup, python run_checks.py checks, then python emit_evidence.py. A green job requires the local collector to verify exact run/attempt/head/product and command/HTTP/process evidence before adoption.

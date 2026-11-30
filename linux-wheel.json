@@ -1,0 +1,16 @@
+{
+  "filename": "vllm-0.34.1rc1.dev353+g94e09ea83.cpu-cp38-abi3-manylinux_2_39_x86_64.whl",
+  "bytes": 166865787,
+  "sha256": "93bc4ec8bd48b42677c4d383748bb35b7994f61eb599897d746e657eb4c07e4c",
+  "commit": "94e09ea83c2bc6fcdf169fe80694dfb9b97f14c1",
+  "url": "https://wheels.vllm.ai/94e09ea83c2bc6fcdf169fe80694dfb9b97f14c1/vllm-0.34.1rc1.dev353%2Bg94e09ea83.cpu-cp38-abi3-manylinux_2_39_x86_64.whl",
+  "native_members": [
+    "vllm/_C.abi3.so",
+    "vllm/_C_AVX2.abi3.so",
+    "vllm/_C_AVX512.abi3.so",
+    "vllm/fs_io_C.abi3.so",
+    "vllm/spinloop.abi3.so",
+    "vllm/libs/libtcmalloc_minimal.so.4"
+  ],
+  "executed": false
+}
