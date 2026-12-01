@@ -16,13 +16,10 @@ import subprocess
 import sys
 import time
 
-BASE = "76dafba55a5e3e155368474fe9ffcdc71db27749"
-PATCH_SHA = "35b4e8a8e07a848a284d8d72569583a8a15d0b53ca1adafe4d28791e51b93763"
-CONFIG_SHA = "780c85981aa19de2f0112ece35b46e180f6ecf7b595c74db7d062ec4ae89bae1"
-FILES = {
-    "python/sglang/srt/entrypoints/openai/serving_rerank.py": "75c18f27f18f2e53fdfc8ac57c36e7e7d40a36e6c7fd7dbd56ee9866cb33258d",
-    "test/registered/unit/entrypoints/openai/test_serving_rerank.py": "bf03973c958407f87ff5f5e52d3bdccf607499189af0394834e4432d7dba7c22",
-}
+BASE = 'f300e5fa79be99c6f27d4af03a86eedb23b075f0'
+PATCH_SHA = 'd7be02a0dc545f656b02a0ba9540b0c7400cba26fcc02cd79bf19140a6f8d469'
+CONFIG_SHA = '2f934f1a7a19cdf5ec576ff2a510151749a25eb13813371a8aeb63dd670faf9d'
+FILES = {'python/sglang/benchmark/offline_throughput.py': '5cb7695426efe6c47c09aab768790bde17806dfd8bd326922b1b82a0766645f9', 'test/registered/unit/bench/test_offline_throughput.py': '638742ebf535c2d09d62d52ab466bd9596798bf3bb522701da49706b4e7db00e'}
 ACTIVE = None
 
 
