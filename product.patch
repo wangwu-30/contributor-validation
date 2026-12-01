@@ -1,5 +1,5 @@
 diff --git a/python/sglang/srt/entrypoints/openai/serving_rerank.py b/python/sglang/srt/entrypoints/openai/serving_rerank.py
-index 7bf410a..e24b94a 100644
+index 7bf410a07ed7f15264e01fd7f1054fa2e7ce7288..e24b94a56aff243761d38f841bee13df9f457d61 100644
 --- a/python/sglang/srt/entrypoints/openai/serving_rerank.py
 +++ b/python/sglang/srt/entrypoints/openai/serving_rerank.py
 @@ -85,6 +85,28 @@ def _is_qwen3_vl_model(model_path: str) -> bool:
@@ -52,10 +52,10 @@ index 7bf410a..e24b94a 100644
          return "text_decoder"
 diff --git a/test/registered/unit/entrypoints/openai/test_serving_rerank.py b/test/registered/unit/entrypoints/openai/test_serving_rerank.py
 new file mode 100644
-index 0000000..9bfbdd8
+index 0000000000000000000000000000000000000000..9741958e3ba73630559d7b90a784bb052e3dff0a
 --- /dev/null
 +++ b/test/registered/unit/entrypoints/openai/test_serving_rerank.py
-@@ -0,0 +1,272 @@
+@@ -0,0 +1,284 @@
 +"""CPU unit tests for /v1/rerank backend routing with structured text content.
 +
 +Regression: a query or document given as a list of text parts (an accepted
@@ -241,11 +241,23 @@ index 0000000..9bfbdd8
 +    def test_document_media_not_scored_as_text_or_dropped(self):
 +        # Media in a document with the text template is unsupported: it must
 +        # keep failing (no silent text scoring, no URL silently discarded).
-+        status, body, tm = asyncio.run(
-+            _run(Q, [[_text_part(D[0]), _image_part()], D[1]])
-+        )
-+        self.assertEqual(status, 400)
-+        self.assertEqual(tm.prompts, [])
++        for media_part in (_image_part(), _video_part()):
++            for document_index in range(len(D)):
++                with self.subTest(
++                    media_type=media_part["type"], document_index=document_index
++                ):
++                    documents = list(D)
++                    documents[document_index] = [
++                        _text_part(D[document_index]),
++                        media_part,
++                    ]
++                    # Avoid the separate structured-document response error
++                    # masking a routing regression that silently drops media.
++                    status, _, tm = asyncio.run(
++                        _run(Q, documents, return_documents=False)
++                    )
++                    self.assertEqual(status, 400)
++                    self.assertEqual(tm.prompts, [])
 +
 +    def test_query_media_not_scored_as_text(self):
 +        status, body, tm = asyncio.run(_run([_text_part(Q), _video_part()], D))
