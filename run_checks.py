@@ -16,13 +16,10 @@ import subprocess
 import sys
 import time
 
-BASE = "76dafba55a5e3e155368474fe9ffcdc71db27749"
-PATCH_SHA = "35b4e8a8e07a848a284d8d72569583a8a15d0b53ca1adafe4d28791e51b93763"
-CONFIG_SHA = "780c85981aa19de2f0112ece35b46e180f6ecf7b595c74db7d062ec4ae89bae1"
-FILES = {
-    "python/sglang/srt/entrypoints/openai/serving_rerank.py": "75c18f27f18f2e53fdfc8ac57c36e7e7d40a36e6c7fd7dbd56ee9866cb33258d",
-    "test/registered/unit/entrypoints/openai/test_serving_rerank.py": "bf03973c958407f87ff5f5e52d3bdccf607499189af0394834e4432d7dba7c22",
-}
+BASE = 'f300e5fa79be99c6f27d4af03a86eedb23b075f0'
+PATCH_SHA = '2f14d2574217ebad5c919ff86096498dd27120181d382f6fbfa128e92f1de5c0'
+CONFIG_SHA = '2f934f1a7a19cdf5ec576ff2a510151749a25eb13813371a8aeb63dd670faf9d'
+FILES = {'python/sglang/srt/observability/http_request_metrics.py': 'c5b012cebf3659ba8bfb733d8b0bc9039d7e212aa2a8825226fc7ee6dd70fb82', 'test/registered/unit/observability/test_http_request_metrics.py': '032118ba00d87f6fae96fc6c51d2bfc8931a99bc37c28e57ffe88f20efa4b5db'}
 ACTIVE = None
 
 
