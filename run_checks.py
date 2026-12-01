@@ -12,18 +12,45 @@ import os
 from pathlib import Path
 import platform
 import signal
+import shutil
 import subprocess
 import sys
 import time
 
-BASE = "76dafba55a5e3e155368474fe9ffcdc71db27749"
-PATCH_SHA = "35b4e8a8e07a848a284d8d72569583a8a15d0b53ca1adafe4d28791e51b93763"
-CONFIG_SHA = "780c85981aa19de2f0112ece35b46e180f6ecf7b595c74db7d062ec4ae89bae1"
-FILES = {
-    "python/sglang/srt/entrypoints/openai/serving_rerank.py": "75c18f27f18f2e53fdfc8ac57c36e7e7d40a36e6c7fd7dbd56ee9866cb33258d",
-    "test/registered/unit/entrypoints/openai/test_serving_rerank.py": "bf03973c958407f87ff5f5e52d3bdccf607499189af0394834e4432d7dba7c22",
-}
+BASE = 'f300e5fa79be99c6f27d4af03a86eedb23b075f0'
+PATCH_SHA = '9963d2cd12750a539e916f6ce9abcdc6492d1d011c021c12801d84af0ba2c891'
+CONFIG_SHA = '2f934f1a7a19cdf5ec576ff2a510151749a25eb13813371a8aeb63dd670faf9d'
+FILES = {'python/sglang/srt/disaggregation/encoder/receiver.py': '15928dd6339a3941a3dd38179f64351a16acf5b8044113c3b94dc5a60218b013', 'python/sglang/srt/managers/tokenizer_manager.py': '14e4efcabf17d4a35d88b635c6afe9b4d7ec9811ff795398962a9f1c3236d0fd', 'test/registered/unit/managers/test_tokenizer_manager_rid_cleanup.py': '5701a2b49042e45dfea14cedc85dd72f1c3bc946d783f698a02e0106f4fb27dc'}
 ACTIVE = None
+
+
+def guard_space(budgets):
+    """Check summed write peaks per actual volume; reserve an extra 5 GiB."""
+    volumes = {}
+    for location, gib in budgets:
+        path = Path(location).expanduser().resolve()
+        while not path.exists():
+            path = path.parent
+        key = path.stat().st_dev
+        entry = volumes.setdefault(key, {"path": str(path), "reserve": 0})
+        entry["reserve"] += gib * 1024**3
+    for entry in volumes.values():
+        free = shutil.disk_usage(entry["path"]).free
+        entry.update(free=free, hard_reserve=5 * 1024**3)
+        print(json.dumps({"volume_guard": entry}), flush=True)
+        if free < entry["reserve"] + entry["hard_reserve"]:
+            raise RuntimeError("Insufficient volume space; no cleanup or paid fallback")
+
+
+def compile_guard(source, evidence):
+    import tempfile
+    guard_space([(source, 2), (evidence, 1),
+                 (os.environ.get("PRE_COMMIT_HOME", Path.home() / ".cache/pre-commit"), 3),
+                 (os.environ.get("CARGO_TARGET_DIR", source / "target"), 11),
+                 (os.environ.get("CARGO_HOME", Path.home() / ".cargo"), 3),
+                 (os.environ.get("PIP_CACHE_DIR", Path.home() / ".cache/pip"), 1),
+                 (os.environ.get("UV_CACHE_DIR", Path.home() / ".cache/uv"), 1),
+                 (tempfile.gettempdir(), 2)])
 
 
 def sha(path):
@@ -122,6 +149,7 @@ def main():
     parser.add_argument("--evidence", default="evidence")
     args = parser.parse_args()
     source, patch, evidence = (Path(x).resolve() for x in (args.source, args.patch, args.evidence))
+    compile_guard(source, evidence)
     evidence.mkdir(parents=True, exist_ok=True)
     if (evidence / "result.json").exists():
         raise RuntimeError("Refusing to overwrite previous result evidence")
@@ -158,7 +186,7 @@ def main():
             ("system-packages", ["dpkg-query", "-W"]),
         ]:
             run(command, source, evidence, name)
-        run(["git", "switch", "-c", "validation/rerank-candidate"], source, evidence, "candidate-branch")
+        run(["git", "switch", "-c", "validation/epd-scheduler-candidate"], source, evidence, "candidate-branch")
         run(["git", "apply", "--check", str(patch)], source, evidence, "patch-check")
         run(["git", "apply", str(patch)], source, evidence, "patch-apply")
         result["verified_candidate_files"] = verify_tree(source, candidate=True)
@@ -166,6 +194,7 @@ def main():
         (evidence / "pre-commit-config.yaml").write_bytes((source / ".pre-commit-config.yaml").read_bytes())
         state(source, evidence, "candidate-before")
         command = [sys.executable, "-m", "pre_commit", "run", "--all-files"]
+        compile_guard(source, evidence)
         candidate = run(command, source, evidence, "candidate-precommit", timeout=35 * 60, check=False)
         result["candidate"] = candidate
         state(source, evidence, "candidate-after")
@@ -180,8 +209,9 @@ def main():
             return 0
         # A new worktree shares Git objects only; candidate worktree edits cannot
         # leak into this pristine, explicitly named baseline branch.
+        compile_guard(source, evidence)
         baseline = source.parent / "baseline"
-        run(["git", "worktree", "add", "-b", "validation/rerank-baseline", str(baseline), BASE],
+        run(["git", "worktree", "add", "-b", "validation/epd-scheduler-baseline", str(baseline), BASE],
             source, evidence, "baseline-create", timeout=300)
         verify_tree(baseline)
         state(baseline, evidence, "baseline-before")
@@ -198,7 +228,7 @@ def main():
         print(json.dumps(result, indent=2), flush=True)
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-                summary.write("### SGLang rerank Linux result\n\n```json\n" + json.dumps(result, indent=2) + "\n```\n")
+                summary.write("### SGLang EPD scheduler Linux result\n\n```json\n" + json.dumps(result, indent=2) + "\n```\n")
 
 
 if __name__ == "__main__":

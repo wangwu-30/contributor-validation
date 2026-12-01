@@ -1,4 +1,4 @@
-name: SGLang rerank Linux validation
+name: SGLang EPD scheduler Linux validation
 
 on:
   workflow_dispatch:
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: sglang-rerank-linux
+  group: sglang-linux-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -23,6 +23,23 @@ jobs:
       PIP_DISABLE_PIP_VERSION_CHECK: '1'
       PYTHONUNBUFFERED: '1'
     steps:
+      - name: Guard checkout and Python setup volume
+        run: |
+          python3 - <<'PYGUARD'
+          import os, pathlib, shutil
+          volumes = {}
+          for key, gib in (('GITHUB_WORKSPACE', 1), ('RUNNER_TEMP', 1), ('RUNNER_TOOL_CACHE', 2)):
+              path = pathlib.Path(os.environ[key]).resolve()
+              while not path.exists():
+                  path = path.parent
+              item = volumes.setdefault(path.stat().st_dev, [path, 0])
+              item[1] += gib * 1024**3
+          for path, reserve in volumes.values():
+              free = shutil.disk_usage(path).free
+              print(str(path), free, reserve)
+              if free < reserve + 5 * 1024**3:
+                  raise SystemExit('Insufficient checkout/setup volume space')
+          PYGUARD
       - name: Checkout validation inputs
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -31,7 +48,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           repository: sgl-project/sglang
-          ref: 76dafba55a5e3e155368474fe9ffcdc71db27749
+          ref: f300e5fa79be99c6f27d4af03a86eedb23b075f0
           path: source/checkout
           persist-credentials: false
           fetch-depth: 1
@@ -43,10 +60,20 @@ jobs:
         timeout-minutes: 15
         run: |
           set -euo pipefail
+          python - <<'PYGUARD'
+          import os, sys, tempfile
+          from pathlib import Path
+          from run_checks import guard_space
+          guard_space([(Path.cwd(), 2), (os.environ['RUNNER_TEMP'], 14),
+                       (os.environ.get('RUSTUP_HOME', Path.home() / '.rustup'), 4),
+                       (os.environ.get('CARGO_HOME', Path.home() / '.cargo'), 3),
+                       (os.environ.get('PIP_CACHE_DIR', Path.home() / '.cache/pip'), 1),
+                       (os.environ.get('UV_CACHE_DIR', Path.home() / '.cache/uv'), 1),
+                       (Path(sys.prefix), 1), (tempfile.gettempdir(), 2), ('/var/cache/apt', 1),
+                       ('/var/lib/apt', 1), ('/usr', 1)])
+          PYGUARD
           mkdir -p evidence
           df -h
-          # Only this disposable GitHub VM; these unused SDKs are not test inputs.
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libssl-dev libclang-dev protobuf-compiler cmake ninja-build
           python -m pip install --no-cache-dir -r requirements-precommit.txt
